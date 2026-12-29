@@ -422,6 +422,23 @@ def c_newday(a):
     if '1d' not in t: bad.append('Day count did not move on: ' + t[:200])
     return bad
 
+@check('backup: an item whose name is not text (object, list) never shows "[object Object]"')
+def c_obj_name(a):
+    bad = []; a.start()
+    a.p.evaluate('''()=>{const d=parseBackup(JSON.stringify({app:'whats-cookin',kind:'kitchen-backup',version:2,data:{items:[{id:'a',name:{x:1}},{id:'b',name:['arr']},{id:'c',name:42},{id:'d',name:'Good'}]}}));mergeIn(d);save();render()}''')
+    t = a.text('#content')
+    if '[object Object]' in t or 'arr' in t: bad.append('Non-text name shown: ' + t[:200])
+    if 'Good' not in t or '42' not in t: bad.append('Good rows lost')
+    return bad
+
+@check('clock: use-by counts calendar days across daylight saving (added the night before clocks jump)')
+def c_dst(a):
+    bad = []; a.start()
+    for when in ['2027-03-13T23:30:00', '2027-11-06T23:30:00', '2026-12-31T23:59:00']:
+        lab = a.p.evaluate("([w])=>{const now=new Date(w).getTime();return life({added:new Date(now).toISOString(),useBy:addDays(now,1).toISOString()},now).label}", [when])
+        if lab != '1 day left': bad.append(f'{when} +1 day says {lab!r}')
+    return bad
+
 @check('files: manifest, icons and offline helper load; no requests to other sites')
 def c_files(a):
     bad = []

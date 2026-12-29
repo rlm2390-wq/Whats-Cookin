@@ -30,7 +30,7 @@ main{padding:4px 16px 16px}
 .btn.bad{color:var(--rust)} .btn.wide{width:100%} .btn:disabled{opacity:.45}
 .link{border:0;background:none;color:var(--acc);font-weight:700;padding:4px 2px}
 .row2{display:grid;grid-template-columns:1fr 1fr;gap:8px} .row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
-.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px 4px}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px 4px}
 .it{border:0;background:none;display:flex;flex-direction:column;align-items:center;gap:3px;padding:4px 2px;min-width:0}
 .ring{width:54px;height:54px;border-radius:999px;display:grid;place-items:center;position:relative}
 .ring>span{width:44px;height:44px;border-radius:999px;background:var(--card2);display:grid;place-items:center;font-size:22px}
@@ -42,7 +42,7 @@ main{padding:4px 16px 16px}
 .seg{display:inline-flex;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:3px}
 .seg button{border:0;background:none;border-radius:999px;padding:6px 14px;font-weight:600;color:var(--mut)} .seg button.on{background:var(--tx);color:var(--bg)}
 .li{display:flex;align-items:center;gap:12px;padding:11px 4px;border-bottom:1px solid var(--line);width:100%;background:none;border-left:0;border-right:0;border-top:0;text-align:left}
-.li:last-child{border-bottom:0} .li .e{font-size:22px;width:28px;text-align:center} .li .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.li:last-child{border-bottom:0} .li .e{font-size:22px;width:28px;text-align:center} .li .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}.li .chips{flex:none}.li>*{min-width:0}.ct{min-width:0}.ct>*{min-width:0}.banner b{overflow-wrap:anywhere}
 .chips{display:flex;gap:6px} .chip{border:1px solid var(--line);background:var(--card2);border-radius:999px;padding:5px 11px;font-size:13px;font-weight:600}
 .chip.on.have{background:var(--mint);color:#04211d;border-color:transparent} .chip.on.low{background:var(--honey);color:#2a1a00;border-color:transparent} .chip.on.out{background:var(--rust);color:#2a0008;border-color:transparent}
 .chk{width:24px;height:24px;border-radius:999px;border:2px solid var(--line);display:grid;place-items:center;flex:none;font-size:14px}
@@ -87,10 +87,11 @@ const LOCDAYS={fridge:7,freezer:90,counter:7,pantry:180,other:30};
 const CATS=['Produce','Dairy & Eggs','Meat & Seafood','Bakery','Pantry','Frozen','Beverages','Snacks','Leftovers','Pet','Household'];
 const KINDS={food:'Food',staple:'Staple',household:'Household supply',pet:'Pet item'};
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const clean=s=>String(s??'').replace(/[\u0000-\u001f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g,'').trim().slice(0,80);
+const clean=s=>(typeof s==='string'||typeof s==='number'?String(s):'').replace(/[\u0000-\u001f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g,'').trim().slice(0,80);
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 const money=n=>'$'+(Number(n)||0).toFixed(2);
 const startOfDay=t=>{const d=new Date(t);d.setHours(0,0,0,0);return d.getTime()};
+const addDays=(t,n)=>{const d=new Date(t);d.setDate(d.getDate()+n);return d};
 
 // ---- emoji + category guesses (from the old app's rules) ----
 const EMO=[[/leftover/,'🍲'],[/\bcat\b|cats\b|kitty|litter/,'🐱'],[/\bdog\b|dogs\b|puppy|kibble/,'🐶'],[/ice cream/,'🍨'],[/orange juice|\boj\b|juice|capri sun/,'🧃'],[/frank|hot dog|sausage|brat/,'🌭'],[/bell pepper|peppers?$/,'🫑'],[/chip|doritos|fries|pretzel/,'🍟'],[/milk|cream\b|half and half/,'🥛'],[/bread|loaf|sourdough|bagel|bun\b|roll\b|baguette|muffin|croissant|donut/,'🍞'],[/olive oil|\boil\b/,'🫒'],[/egg/,'🥚'],[/cheese|cheddar/,'🧀'],[/yogurt/,'🥣'],[/chicken|turkey/,'🍗'],[/beef|steak|pork|ham|bologna|pastrami|roast/,'🥩'],[/salmon|fish|tuna|shrimp/,'🐟'],[/banana/,'🍌'],[/apple/,'🍎'],[/orange/,'🍊'],[/strawberr|berr/,'🍓'],[/grape/,'🍇'],[/tomato/,'🍅'],[/avocado/,'🥑'],[/lettuce|spinach|salad|greens|kale/,'🥬'],[/carrot/,'🥕'],[/potato/,'🥔'],[/onion|garlic/,'🧅'],[/broccoli/,'🥦'],[/pizza/,'🍕'],[/pasta|spaghetti|noodle/,'🍝'],[/rice/,'🍚'],[/cereal|oats/,'🥣'],[/butter/,'🧈'],[/soda|cola|beer|water|coffee|tea/,'🥤'],[/flour|salt|sugar|spice/,'🧂'],[/trash|garbage|bin bag/,'🗑️'],[/laundry|detergent|softener|dryer sheet|bleach/,'🧺'],[/dish|soap/,'🧼'],[/paper towel|toilet paper|tissue/,'🧻'],[/shampoo|conditioner|body wash|lotion|deodorant|cleaner|wipes/,'🧴'],[/foil|wrap|zip|bag/,'🛍️'],[/light ?bulb/,'💡']];
@@ -124,11 +125,11 @@ const soon=()=>openFood().filter(i=>{const l=life(i);return l.zone==='warning'})
 // ---- actions on items ----
 const hist=(it,t,extra={})=>{it.hist.push({t,at:new Date().toISOString(),...extra});if(it.hist.length>40)it.hist.shift()};
 function addItem({name,kind='food',loc,days,qty=1,cost=null,cat}){name=clean(name);if(!name)return null;cat=cat||(kind==='household'?'Household':kind==='pet'?'Pet':guessCat(name));loc=loc||guessLoc(name,cat);
-  const it=normItem({id:uid(),name,kind,cat,loc,qty,cost,added:new Date().toISOString(),useBy:kind==='food'&&days?new Date(Date.now()+days*DAY).toISOString():null,status:'open',stock:'have'});hist(it,'added by hand');S.items.push(it);return it}
+  const it=normItem({id:uid(),name,kind,cat,loc,qty,cost,added:new Date().toISOString(),useBy:kind==='food'&&days?addDays(Date.now(),days).toISOString():null,status:'open',stock:'have'});hist(it,'added by hand');S.items.push(it);return it}
 function closeItem(it,how){const prev=JSON.parse(JSON.stringify(it));it.status=how;it.closed=new Date().toISOString();hist(it,how);save();
   toast(how==='finished'?`Finished: ${it.name}`:`Tossed: ${it.name}`,{label:'Undo',run:()=>{Object.assign(it,prev);save();render()}})}
 function useSome(it){if(it.unit==='count'&&it.qty>1){it.qty=Math.round((it.qty-1)*1000)/1000;hist(it,'used one');save();toast(`${it.name}: ${it.qty} left`)}else closeItem(it,'finished')}
-function moveItem(it,loc){if(it.loc===loc)return;it.loc=loc;hist(it,'moved',{to:loc});if(loc==='freezer'&&it.useBy){it.useBy=new Date(Date.now()+90*DAY).toISOString()}save();toast(`Moved to ${LOCS.find(l=>l.k===loc).n}`)}
+function moveItem(it,loc){if(it.loc===loc)return;it.loc=loc;hist(it,'moved',{to:loc});if(loc==='freezer'&&it.useBy){it.useBy=addDays(Date.now(),90).toISOString()}save();toast(`Moved to ${LOCS.find(l=>l.k===loc).n}`)}
 function removeItem(it){const i=S.items.indexOf(it);if(i<0)return;S.items.splice(i,1);save();toast(`Removed ${it.name}. Not counted as tossed.`,{label:'Undo',run:()=>{S.items.splice(i,0,it);save();render()}})}
 function setStock(it,st){if(it.stock===st)return;it.stock=st;hist(it,'stock',{to:st});save()}
 
@@ -280,7 +281,7 @@ document.addEventListener('click',e=>{const t=e.target.closest('[data-a]');if(!t
   case 'rmItem':case 'stopTrack':if(it){if(U.confirm!=='rm:'+id){U.confirm='rm:'+id;renderSheet()}else{U.confirm=null;closeSheet();removeItem(it);render()}}break;
   case 'stock':if(it){setStock(it,t.dataset.v);render()}break;
   case 'review':sheet('review');break;
-  case 'revKeep':if(it){it.useBy=new Date(startOfDay(Date.now())+2*DAY+12*36e5).toISOString();hist(it,'use-by changed');save();renderSheet();render()}break;
+  case 'revKeep':if(it){{const d=addDays(startOfDay(Date.now()),2);d.setHours(12);it.useBy=d.toISOString()};hist(it,'use-by changed');save();renderSheet();render()}break;
   case 'revFin':if(it){closeItem(it,'finished');renderSheet();render()}break;
   case 'revToss':if(it){closeItem(it,'tossed');renderSheet();render()}break;
   case 'gotAuto':{U.got=U.got||{};U.got[id]=!U.got[id];render();break}

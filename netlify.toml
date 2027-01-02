@@ -1,0 +1,4 @@
+# What's Cookin' rebuild: static single-file PWA + one function (receipt scanning).
+[build]
+  publish = "web"
+  functions = "netlify/functions"

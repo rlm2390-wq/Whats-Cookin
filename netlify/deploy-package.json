@@ -1,0 +1,7 @@
+{
+  "name": "whats-cookin-deploy",
+  "private": true,
+  "description": "Copied to package.json in the deploy folder so Netlify installs what the function needs. Deploy = web/ + netlify/ + netlify.toml + this file as package.json.",
+  "type": "module",
+  "dependencies": { "@netlify/blobs": "^11.1.15" }
+}

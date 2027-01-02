@@ -69,6 +69,10 @@ nav button span{font-size:20px} nav button.on{color:var(--acc)}
 .sw input{width:22px;height:22px;accent-color:var(--acc)}
 .themes{display:grid;gap:8px} .th{display:flex;align-items:center;gap:10px;border:1px solid var(--line);background:var(--card2);border-radius:12px;padding:10px;text-align:left}
 .th.on{outline:2px solid var(--acc)} .sw3{width:36px;height:24px;border-radius:6px;flex:none}
+.rl{border-bottom:1px solid var(--line)} .rl .li{border-bottom:0} .rl.off{opacity:.5} .led{padding:0 4px 14px} .rh{margin:18px 0 2px;font-size:16px}
+.foot{position:sticky;bottom:calc(-18px - env(safe-area-inset-bottom));display:grid;grid-template-columns:auto 1fr;gap:8px;background:var(--card);margin:12px -18px 0;padding:12px 18px calc(18px + env(safe-area-inset-bottom));border-top:1px solid var(--line)}
+.phs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:10px 0} .ph{position:relative;aspect-ratio:3/5;border-radius:12px;overflow:hidden;background:var(--card2)} .ph img{width:100%;height:100%;object-fit:cover} .ph .x{position:absolute;right:4px;top:4px}
+.banner>*{min-width:0} .banner .btn{flex:none}
 </style>
 </head>
 <body>
@@ -103,13 +107,144 @@ const COUNTER=/banana|tomato|avocado|peach|nectarine|pear|potato|onion|garlic|br
 function guessLoc(name,cat){const n=String(name).toLowerCase();if(cat==='Frozen')return 'freezer';if(COUNTER.test(n))return /potato|onion|garlic/.test(n)?'pantry':'counter';if(['Produce','Dairy & Eggs','Meat & Seafood','Leftovers'].includes(cat))return 'fridge';return 'pantry'}
 function guessDays(name,cat,loc){const n=String(name).toLowerCase();if(loc==='freezer')return 90;if(cat==='Leftovers')return 4;if(cat==='Meat & Seafood')return loc==='fridge'?3:LOCDAYS[loc];if(cat==='Bakery')return 5;if(cat==='Produce')return /tomato|avocado|banana|peach|nectarine|pear/.test(n)?5:/potato|onion|garlic|apple|carrot/.test(n)?21:7;if(cat==='Dairy & Eggs')return /egg/.test(n)?21:/cheese/.test(n)?28:7;return LOCDAYS[loc]||30}
 
+// ---- receipt scanning (ported from the November app) ----
+const SCAN_URL='/api/scan',MAXPH=4,RCMODES=[['food','Use-by'],['supply','Staple'],['skip','Skip']];
+const num2=v=>typeof v==='number'&&Math.abs(v)<1e5?Math.round(v*100)/100:null;
+const rkey=s=>String(s||'').toUpperCase().replace(/[^A-Z0-9]+/g,' ').trim().slice(0,120);
+function grams(s){const o=new Set();for(const w of rkey(s).toLowerCase().split(' ').filter(Boolean)){const p=`  ${w} `;for(let i=0;i<p.length-2;i++)o.add(p.slice(i,i+3))}return o}
+function alike(a,b){const x=grams(a),y=grams(b);if(!x.size||!y.size)return 0;let n=0;for(const g of x)if(y.has(g))n++;return n/(x.size+y.size-n)}
+const supplyKind=cat=>cat==='Household'?'household':cat==='Pet'?'pet':'staple';
+function normLine(x,i){const cat=CATS.includes(x.cat)?x.cat:'Pantry',price=num2(x.price)??0;
+  return {id:String(x.id||'l'+i).slice(0,40),raw:clean(x.raw),name:clean(x.name),qty:Number.isFinite(x.qty)&&x.qty>0?Math.min(x.qty,9999):1,unit:['count','lb','oz','kg','g'].includes(x.unit)?x.unit:'count',price,disc:Math.abs(num2(x.disc)??0),cat,loc:LOCS.some(l=>l.k===x.loc)?x.loc:guessLoc(x.name,cat),mode:price<0?'skip':['food','supply','skip'].includes(x.mode)?x.mode:'skip',days:Number.isFinite(x.days)&&x.days>0?Math.min(Math.round(x.days),730):null,conf:Number.isFinite(x.conf)?Math.max(0,Math.min(1,x.conf)):.5,alts:(Array.isArray(x.alts)?x.alts:[]).map(clean).filter(Boolean).slice(0,3),match:['alias','fuzzy','name'].includes(x.match)?x.match:'',forced:!!x.forced,picked:!!x.picked,removed:!!x.removed,added:!!x.added}}
+function normReceipt(r){const d=t=>t&&!isNaN(new Date(t))?new Date(t).toISOString():null;const seen=new Set();
+  return {id:String(r.id).slice(0,60),store:clean(r.store)||'Unknown store',at:d(r.at)||d(r.scanned)||new Date().toISOString(),scanned:d(r.scanned)||new Date().toISOString(),subtotal:num2(r.subtotal),tax:num2(r.tax),total:num2(r.total),odisc:Math.abs(num2(r.odisc)??0),complete:r.complete!==false,status:r.status==='saved'?'saved':'review',lines:(Array.isArray(r.lines)?r.lines:[]).filter(x=>x&&typeof x==='object').slice(0,300).map(normLine).map(l=>{while(seen.has(l.id))l.id+='x';seen.add(l.id);return l})}}
+function normAliases(a){const o={};if(a&&typeof a==='object'&&!Array.isArray(a))for(const k of Object.keys(a).slice(-1500)){const v=a[k];if(!v||typeof v!=='object'||!k.includes('|'))continue;const name=clean(v.name);if(!name||!['food','supply','skip'].includes(v.mode))continue;const cat=CATS.includes(v.cat)?v.cat:'Pantry';
+  Object.defineProperty(o,k.slice(0,250),{value:{name,mode:v.mode,cat,loc:LOCS.some(l=>l.k===v.loc)?v.loc:guessLoc(name,cat),days:Number.isFinite(v.days)&&v.days>0?Math.min(Math.round(v.days),730):null},enumerable:true,writable:true,configurable:true})}return o}
+
+// photos: shrink to what Claude can actually use, so the upload stays small
+async function shrink(file){let im;try{im=await createImageBitmap(file,{imageOrientation:'from-image'})}catch(e){const u=URL.createObjectURL(file);try{im=new Image();im.src=u;await im.decode()}catch(e2){throw new Error('That photo couldn’t be opened. Try a JPG or PNG.')}finally{URL.revokeObjectURL(u)}}
+  const w=im.width,h=im.height;if(!w||!h)throw new Error('That photo couldn’t be opened. Try a JPG or PNG.');let k=Math.min(1,2576/Math.max(w,h),Math.sqrt(3.7e6/(w*h)));const c=document.createElement('canvas');
+  for(let n=0;n<4;n++,k*=.8){c.width=Math.max(1,Math.round(w*k));c.height=Math.max(1,Math.round(h*k));const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.drawImage(im,0,0,c.width,c.height);for(const q of [.85,.72,.6]){const d=c.toDataURL('image/jpeg',q);if(d.startsWith('data:image/jpeg')&&d.length<1.38e6)return d}}
+  throw new Error('That photo is too big. Try a closer, simpler shot.')}
+function pickPhotos(camera){const i=document.createElement('input');i.type='file';i.accept='image/*';i.id='photoIn';if(camera)i.capture='environment';else i.multiple=true;i.onchange=()=>addPhotos([...i.files]);i.click();U.picker=i}
+async function addPhotos(files){const sc=U.scan;if(sc.busy)return;const room=MAXPH-sc.photos.length;sc.err=files.length>room?`Up to ${MAXPH} photos per receipt. The extra ones were left out.`:'';
+  for(const f of files.slice(0,room)){try{const d=await shrink(f);if(sc.photos.length<MAXPH&&!sc.busy)sc.photos.push(d)}catch(e){sc.err=e.message}}
+  if(U.tab==='scan')render()}
+
+// this phone's pass for the scan service (gets one by itself on the first scan)
+const WKEY='whats_cookin_scan';
+async function scanPass(fresh){let w={};try{w=JSON.parse(localStorage.getItem(WKEY))||{}}catch(e){}if(w.pass&&!fresh)return w.pass;
+  if(!/^[A-Za-z0-9_-]{16,64}$/.test(w.id||''))w.id=[...crypto.getRandomValues(new Uint8Array(16))].map(b=>b.toString(16).padStart(2,'0')).join('');
+  const r=await fetch(SCAN_URL,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({register:w.id}),signal:U.scan.ac.signal});const j=await r.json().catch(()=>({}));if(!r.ok||!j.install)throw new Error(j.message||'Receipt reading isn’t available right now.');
+  w.pass=j.install;try{localStorage.setItem(WKEY,JSON.stringify(w))}catch(e){}return w.pass}
+function knownNames(){const m=new Map();for(const i of S.items)if(i.cat!=='Leftovers')m.set(i.name.toLowerCase(),i);return [...m.values()].slice(-200).map(i=>i.kind==='food'?`${i.name} [${LOCS.find(l=>l.k===i.loc).n}]`:i.name)}
+async function startScan(){const sc=U.scan;if(sc.busy||!sc.photos.length)return;if(navigator.onLine===false){sc.err='No connection right now. Your photos are still here. Try again when you have signal.';render();return}
+  sc.busy=true;sc.err='';sc.found=0;const ac=sc.ac=new AbortController();let late=false;const kill=setTimeout(()=>{late=true;ac.abort()},80000);render();
+  const gen=sc.gen=(sc.gen||0)+1;
+  try{const body=pass=>JSON.stringify({install:pass,images:sc.photos.map(p=>p.slice(p.indexOf(',')+1)),names:knownNames(),home:{pets:!!S.settings.trackPet,trackHousehold:!!S.settings.trackHousehold}});
+    const send=async fresh=>fetch(SCAN_URL,{method:'POST',headers:{'content-type':'application/json'},body:body(await scanPass(fresh)),signal:ac.signal});
+    let r=await send(false);if(r.status===401)r=await send(true);
+    if(!r.ok||!r.body){const j=await r.json().catch(()=>({}));throw Object.assign(new Error(j.message||'Receipt reading isn’t available right now. Try again later.'),{shown:true})}
+    let text='',end=null,buf='';const rd=r.body.getReader(),dec=new TextDecoder();
+    const take=l=>{let o;try{o=JSON.parse(l)}catch(e){return}if(!o||typeof o!=='object')return;if(typeof o.t==='string')text+=o.t;if(o.end)end=o.end};
+    for(;;){let x;try{x=await rd.read()}catch(e){if(ac.signal.aborted&&!late)throw e;break}buf+=x.done?dec.decode()+'\n':dec.decode(x.value,{stream:true});let n;while((n=buf.indexOf('\n'))>=0){take(buf.slice(0,n));buf=buf.slice(n+1)}
+      const f=(text.match(/"r(?:aw_text)?"\s*:/g)||[]).length;if(f!==sc.found){sc.found=f;const el=document.getElementById('scanProg');if(el)el.textContent=`Reading… ${f} item${f===1?'':'s'} so far`}if(x.done)break}
+    if(end==='refused')throw Object.assign(new Error('That photo couldn’t be read. Retake the receipt.'),{shown:true});
+    const got=readAnswer(text);if(!got)throw Object.assign(new Error(text?'The answer came back garbled. Tap Read receipt to try again.':'Couldn’t read it this time. Try again in a moment.'),{shown:true});
+    const rc=cleanAnswer(got.data);if(!rc.lines.length)throw Object.assign(new Error('No items found. Retake the photo with the item lines in focus.'),{shown:true});
+    if(got.cut||end!=='ok')rc.complete=false;matchLines(rc);if(sc.gen!==gen)return;
+    const old=JSON.stringify(S.receipts);S.receipts.push(rc);if(!save()){S.receipts=JSON.parse(old);throw Object.assign(new Error('Storage is full, so this receipt couldn’t be kept. Remove an old trip and try again.'),{shown:true})}
+    sc.photos=[];sc.busy=false;if(S.onboarded&&U.tab==='scan'&&!U.sheet){render();sheet('receipt',{id:rc.id})}else{toast('Receipt read. Review it on the Scan tab.');render()}
+  }catch(e){if(sc.gen!==gen)return;sc.err=ac.signal.aborted&&!late?'Stopped. Your photos are still here.':late?'That took too long. Try again, or split a long receipt into two scans.':e.shown||e.message&&!(e instanceof TypeError)?e.message:'Couldn’t connect. Your photos are still here. Try again when you have signal.'}
+  finally{clearTimeout(kill);if(sc.gen===gen){sc.busy=false;if(U.tab==='scan')render()}}}
+
+// Claude's answer → data. If it was cut off part-way, keep every line that arrived whole.
+function readAnswer(t){t=String(t).replace(/```(?:json)?/gi,'');const a=t.indexOf('{');if(a<0)return null;const obj=s=>{try{const o=JSON.parse(s);return o&&typeof o==='object'&&!Array.isArray(o)?o:null}catch(e){return null}};
+  const whole=obj(t.slice(a,t.lastIndexOf('}')+1));if(whole)return{data:whole,cut:false};
+  const k=t.indexOf('"line_items"',a);if(k<0)return null;const head=obj(t.slice(a,k).replace(/,\s*$/,'')+'}')||{};const items=[];let i=t.indexOf('[',k),d=0,st=-1,q=false;if(i<0)return null;
+  for(i++;i<t.length;i++){const c=t[i];if(q){if(c==='\\')i++;else if(c==='"')q=false;continue}if(c==='"')q=true;else if(c==='{'){if(d++===0)st=i}else if(c==='}'){if(--d===0){const o=obj(t.slice(st,i+1));if(o)items.push(o)}if(d<0)break}else if(c===']'&&d===0)break}
+  return items.length?{data:{...head,line_items:items},cut:true}:null}
+function cleanAnswer(d){const pick=(...v)=>v.find(x=>x!==undefined&&x!==null);const n=v=>typeof v==='string'&&v.trim()!==''&&Number.isFinite(+v)?+v:v;
+  const st=S.settings,lines=(Array.isArray(d.line_items)?d.line_items:[]).filter(x=>x&&typeof x==='object'&&(clean(pick(x.r,x.raw_text))||clean(pick(x.n,x.cleaned_name)))).slice(0,300).map((x,i)=>{
+    const raw=clean(pick(x.r,x.raw_text,x.n,x.cleaned_name)),name=clean(pick(x.n,x.cleaned_name))||raw,price=num2(n(pick(x.p,x.line_total)))??0;const cat0=pick(x.c,x.category),m=pick(x.m,x.tracking_mode);
+    const nonfood=cat0==='Non-Food',cat=CATS.includes(cat0)?cat0:nonfood?'Household':guessCat(name);const l0=String(pick(x.l,x.suggested_location)||'').toLowerCase(),loc=LOCS.some(l=>l.k===l0)?l0:guessLoc(name,cat);
+    const mode=price<0||nonfood||m==='Skip'?'skip':m==='Status'||cat==='Household'?'supply':'food';const days=n(pick(x.s,x.estimated_shelf_life_days));const q=n(pick(x.q,x.quantity));
+    return normLine({id:'l'+(i+1),raw,name,qty:Number.isFinite(q)&&q>0?Math.round(q*1000)/1000:1,unit:pick(x.u,x.unit),price,disc:n(pick(x.d,x.discount_amount)),cat,loc,mode,days:Number.isFinite(days)&&days>0?days:mode==='food'?guessDays(name,cat,loc):null,conf:n(pick(x.k,x.confidence_score)),alts:pick(x.a,x.alternatives)},i)});
+  const now=Date.now();let at=null;const p=typeof d.purchased_at==='string'?d.purchased_at.trim():'';if(p){const day=/^(\d{4})-(\d{2})-(\d{2})$/.exec(p);const t=day?new Date(+day[1],day[2]-1,+day[3],12):new Date(p);if(!isNaN(t)&&t.getTime()>now-365*DAY&&t.getTime()<now+DAY)at=new Date(Math.min(t.getTime(),now))}
+  return normReceipt({id:uid(),store:d.retailer_name,at:(at||new Date()).toISOString(),scanned:new Date().toISOString(),subtotal:n(d.subtotal),tax:n(d.tax),total:n(d.total),odisc:n(d.order_discount),complete:d.receipt_complete!==false,status:'review',lines})}
+// names you've confirmed before win over Claude's guess: same store + same printed text first, then close text, then the same name
+function matchLines(rc){const sk=rkey(rc.store),mine=Object.keys(S.aliases).filter(k=>k.startsWith(sk+'|')).map(k=>[k.slice(sk.length+1),S.aliases[k]]);const byName=new Map();for(const i of S.items)if(i.cat!=='Leftovers')byName.set(i.name.toLowerCase(),i);
+  for(const l of rc.lines){if(l.price<0)continue;const rk=rkey(l.raw);let hit=mine.find(([k])=>k===rk)?.[1],how=hit?'alias':'',score=hit?1:l.conf;
+    if(!hit&&rk){let best=0;for(const [k,v] of mine){const s=alike(k,rk);if(s>=.6&&s>best){best=s;hit=v}}if(hit){how='fuzzy';score=best}}
+    if(hit)Object.assign(l,{name:hit.name,cat:hit.cat,loc:hit.loc,mode:hit.mode,days:hit.mode==='food'?hit.days??l.days??guessDays(hit.name,hit.cat,hit.loc):null});
+    else{const it=byName.get(l.name.toLowerCase());if(it){how='name';Object.assign(l,{name:it.name,cat:it.cat,loc:it.loc,mode:it.kind==='food'?'food':'supply'});l.days=l.mode==='food'?l.days??guessDays(l.name,l.cat,l.loc):null}}
+    l.match=how;l.conf=Math.min(1,score);
+    if(l.mode==='supply'&&!trackOn(supplyKind(l.cat))){l.mode='skip';l.forced=true}if(l.mode==='food'&&l.cat==='Pet'&&!S.settings.trackPet){l.mode='skip';l.forced=true}}}
+
+// ---- review a receipt ----
+const needsLook=l=>!l.picked&&!l.added&&l.match!=='alias'&&l.conf<.85;
+const r2=n=>Math.round(n*100)/100;
+const rcSum=rc=>r2(rc.lines.filter(l=>!l.removed).reduce((s,l)=>s+l.price-l.disc,0)-rc.odisc);
+function rcWarn(rc){const day=new Date(rc.at).toDateString(),sum=rcSum(rc),sub=rc.subtotal??(rc.total!=null&&rc.tax!=null?r2(rc.total-rc.tax):null);
+  if(S.receipts.some(x=>x!==rc&&x.store===rc.store&&new Date(x.at).toDateString()===day&&x.total!=null&&x.total===rc.total))return 'You already scanned this one: same store, day and total. Discard it so nothing is counted twice.';
+  if(!rc.complete)return 'The bottom of this receipt is missing, so some items may be too. Scan the rest as a second receipt, or add them below.';
+  if(sub==null)return `No subtotal was found, so the prices couldn’t be checked. The items add up to ${money(sum)}.`;
+  if(Math.abs(sum-sub)>.1)return `The items add up to ${money(sum)}, but the receipt says ${money(sub)}. A line may be missing or misread.`;return ''}
+function lineState(l){return l.removed?'Removed':l.price<0?'Return':l.mode==='skip'?'Not tracked':l.mode==='supply'?(l.cat==='Household'?'Household':l.cat==='Pet'?'Pet supply':'Staple'):`${LOCS.find(x=>x.k===l.loc).n}${l.days?`, ${l.days} day${l.days===1?'':'s'}`:''}`}
+function lineHtml(l){const open=U.sheet.line===l.id,id=esc(l.id);let h=`<div class="rl ${l.removed?'off':''}"><button class="li" data-a="rcOpen" data-l="${id}" aria-expanded="${open}"><span class="e">${emoji(l.name,l.cat)}</span><span class="n"><span id="ln-${id}">${esc(l.name)||'New item'}</span><br><span class="mut sm" style="font-weight:400">${esc(l.added?'Added by hand':l.raw)}</span></span><span class="sm" style="text-align:right;flex:none"><b id="lp-${id}">${l.price<0?'−'+money(-l.price):money(l.price-l.disc)}</b><br><span class="mut" id="ls-${id}">${lineState(l)}</span></span></button>`;
+  if(!open&&!l.removed&&needsLook(l)&&l.alts.length)h+=`<div class="chips" style="flex-wrap:wrap;padding:0 4px 10px" role="group" aria-label="Which one?">${[...new Set([l.name,...l.alts])].map(a=>`<button class="chip" style="overflow-wrap:anywhere;text-align:left" data-a="rcAlt" data-l="${id}" data-v="${esc(a)}">${esc(a)}</button>`).join('')}</div>`;
+  if(open){h+=`<div class="led"><label class="l" for="rcName">Name</label><input class="f" id="rcName" data-e="name" data-l="${id}" maxlength="80" value="${esc(l.name)}" placeholder="What is it?" autocomplete="off">`;
+    if(l.price>=0)h+=`<div class="row2"><div><label class="l" for="rcPrice">Price</label><input class="f" id="rcPrice" data-e="price" data-l="${id}" type="number" inputmode="decimal" step="0.01" min="0" value="${l.price}"></div><div><label class="l" for="rcQty">${l.unit==='count'?'How many':`Amount (${l.unit})`}</label><input class="f" id="rcQty" data-e="qty" data-l="${id}" type="number" inputmode="decimal" step="any" min="0" value="${l.qty}"></div></div>
+    <label class="l">Track it as</label><div class="seg">${RCMODES.map(([k,n])=>`<button class="${l.mode===k?'on':''}" data-a="rcMode" data-l="${id}" data-v="${k}" aria-pressed="${l.mode===k}">${n}</button>`).join('')}</div>`;
+    if(l.price>=0&&l.mode==='food')h+=`<div class="row2"><div><label class="l" for="rcLoc">Where</label><select class="f" id="rcLoc" data-e="loc" data-l="${id}">${LOCS.map(x=>`<option value="${x.k}" ${x.k===l.loc?'selected':''}>${x.n}</option>`).join('')}</select></div><div><label class="l" for="rcDays">Good for (days)</label><input class="f" id="rcDays" data-e="days" data-l="${id}" type="number" inputmode="numeric" min="1" max="730" value="${l.days??''}"></div></div>`;
+    h+=`<button class="link ${l.removed?'':'z-critical'}" style="margin-top:10px" data-a="rcDrop" data-l="${id}">${l.removed?'Put it back':'Remove this line'}</button></div>`}
+  return h+'</div>'}
+function receiptBody(rc){const look=rc.lines.filter(l=>l.mode!=='skip'&&needsLook(l)),good=rc.lines.filter(l=>l.mode!=='skip'&&!needsLook(l)),skip=rc.lines.filter(l=>l.mode==='skip');const sec=(t,ls,n)=>ls.length?`<h3 class="rh">${t}</h3>${n?`<p class="mut sm" style="margin:0">${n}</p>`:''}${ls.map(lineHtml).join('')}`:'';const w=rcWarn(rc);
+  return `<div class="mut">${new Date(rc.at).toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'})}${rc.total!=null?` · ${money(rc.total)}`:''}</div><div id="rcWarn" class="banner warn sm" style="${w?'':'display:none'}">${esc(w)}</div>
+  ${sec('Check these',look,'Tap a line to fix its name or where it goes.')}${sec(look.length?'Looks right':'Everything looks right',good)}${sec('Not tracked',skip,'These won’t be added to your kitchen.')}
+  <button class="btn wide" style="margin-top:14px" data-a="rcAdd">＋ Add a missed item</button><div class="foot"><button class="btn" data-a="rcDiscard">Discard</button><button class="btn pri" data-a="rcSave">Save to kitchen</button></div>`}
+function editLine(t){const rc=S.receipts.find(r=>r.id===U.sheet?.id),l=rc?.lines.find(x=>x.id===t.dataset.l);if(!l||rc.status!=='review')return;const e=t.dataset.e,v=t.value;
+  if(e==='name'){const n=clean(v);if(!n){toast('Every item needs a name');t.value=l.name;return}l.name=n;l.picked=true;t.value=n;if(l.added){l.cat=guessCat(n)}}
+  else if(e==='loc'){l.loc=v;if(v==='freezer'&&(l.days??0)<60)l.days=LOCDAYS.freezer;else if(v!=='freezer'&&v!=='pantry'&&(l.days??99)>30)l.days=LOCDAYS[v];l.picked=true;save();renderSheet();return}
+  else{const n=+v,ok=v!==''&&Number.isFinite(n)&&(e==='price'?n>=0&&n<=5000:e==='qty'?n>0&&n<=9999:n>=1&&n<=730);if(!ok){toast(e==='price'?'Price: $0 to $5,000':e==='qty'?'How many: more than 0':'Good for: 1 to 730 days');t.value=l[e]??'';return}l[e]=e==='days'?Math.round(n):e==='qty'?Math.round(n*1000)/1000:r2(n);if(e==='price')l.disc=Math.min(l.disc,l.price);t.value=l[e]}
+  save();const set=(k,x)=>{const el=document.getElementById(k+l.id);if(el)el.textContent=x};set('ln-',l.name);set('lp-',money(l.price-l.disc));set('ls-',lineState(l));const w=rcWarn(rc),b=document.getElementById('rcWarn');if(b){b.textContent=w;b.style.display=w?'':'none'}}
+function saveReceipt(rc){if(!rc||rc.status!=='review')return;const blank=rc.lines.find(l=>!l.removed&&!l.name);if(blank){U.sheet.line=blank.id;renderSheet();document.getElementById('rcName')?.focus();toast('Name that item, or remove the line');return}
+  const before=JSON.stringify(S),sk=rkey(rc.store);let food=0,sup=0,skip=0,ret=0;
+  for(const l of rc.lines){if(l.removed)continue;if(l.price<0){ret++;continue}
+    if(!l.added&&rkey(l.raw)&&!l.forced){const k=(sk+'|'+rkey(l.raw)).slice(0,250);delete S.aliases[k];Object.defineProperty(S.aliases,k,{value:{name:l.name,mode:l.mode,cat:l.cat,loc:l.loc,days:l.mode==='food'?l.days:null},enumerable:true,writable:true,configurable:true})}
+    if(l.mode==='skip'){skip++;continue}
+    if(l.mode==='supply'){sup++;const kind=supplyKind(l.cat),it=S.items.find(i=>i.status==='open'&&i.kind===kind&&i.name.toLowerCase()===l.name.toLowerCase());if(it){it.stock='have';hist(it,'restocked')}else{const n=normItem({id:uid(),name:l.name,kind,cat:l.cat,loc:l.loc,added:rc.at,stock:'have',status:'open'});hist(n,'receipt',{to:rc.store});S.items.push(n)}continue}
+    food++;const n=normItem({id:uid(),name:l.name,kind:'food',cat:l.cat,loc:l.loc,qty:l.qty,unit:l.unit,cost:Math.max(0,r2(l.price-l.disc)),added:rc.at,useBy:l.days?addDays(rc.at,l.days).toISOString():null,status:'open',rid:rc.id});hist(n,'receipt',{to:rc.store});S.items.push(n)}
+  const ks=Object.keys(S.aliases);for(const k of ks.slice(0,Math.max(0,ks.length-1500)))delete S.aliases[k];
+  rc.status='saved';rc.lines=rc.lines.filter(l=>!l.removed);rc.lines.forEach(l=>{l.alts=[]});const done=S.receipts.filter(r=>r.status==='saved').sort((a,b)=>a.at<b.at?-1:1);if(done.length>150){const drop=new Set(done.slice(0,done.length-150).filter(r=>r!==rc));S.receipts=S.receipts.filter(r=>!drop.has(r))}
+  if(!save()){S=fix(JSON.parse(before));render();return}
+  const p=(n,a,b)=>n?`${n} ${n===1?a:b}`:'';const parts=[p(food,'item on your shelves','items on your shelves'),p(sup,'supply marked Have','supplies marked Have'),p(skip,'skipped','skipped'),p(ret,'return','returns')].filter(Boolean);
+  U.sheet=null;U.confirm=null;U.tab='kitchen';render();window.scrollTo(0,0);toast(parts.length?`Saved: ${parts.join(', ')}.`:'Saved.')}
+function dropReceipt(rc,msg){const before=JSON.stringify(S);const n=S.items.filter(i=>i.rid===rc.id&&i.status==='open').length;S.items=S.items.filter(i=>!(i.rid===rc.id&&i.status==='open'));S.receipts=S.receipts.filter(r=>r!==rc);if(!save()){S=fix(JSON.parse(before));render();return}
+  const gone=JSON.parse(before),ids=new Set(S.items.map(i=>i.id));U.sheet=null;U.confirm=null;render();
+  toast(msg||`Removed the receipt${n?` and ${n} item${n===1?'':'s'}`:''}. Not counted as tossed.`,{label:'Undo',run:()=>{const have=new Set(S.items.map(i=>i.id));for(const i of gone.items)if(i.rid===rc.id&&!have.has(i.id))S.items.push(i);if(!S.receipts.some(r=>r.id===rc.id))S.receipts.push(rc);save();render()}})}
+function tripBody(rc){const sure=U.confirm==='trip';return `<div class="mut">${new Date(rc.at).toLocaleDateString(undefined,{weekday:'short',month:'long',day:'numeric',year:'numeric'})}</div>${rc.total!=null?`<div class="big">${money(rc.total)}</div>`:''}${rc.lines.map(l=>`<div class="li"><span class="n" style="font-weight:${l.mode==='skip'?400:600}">${esc(l.name)}</span><span class="mut sm">${l.price<0?'−'+money(-l.price):money(l.price-l.disc)}</span></div>`).join('')}
+  <button class="btn wide ${sure?'bad':''}" style="margin-top:16px" data-a="tripDrop">${sure?'Tap again. What’s left of it leaves the kitchen; not counted as tossed.':'Wrong receipt, or scanned twice? Remove it'}</button>`}
+function rcRow(r){const n=r.lines.filter(l=>!l.removed).length,rev=r.status==='review';return `<button class="li" data-a="${rev?'rcReview':'trip'}" data-v="${esc(r.id)}"><span class="e">🧾</span><span class="n">${esc(r.store)}<br><span class="mut sm" style="font-weight:400">${new Date(r.at).toLocaleDateString(undefined,{month:'short',day:'numeric'})} · ${n} item${n===1?'':'s'}</span></span><span class="sm ${rev?'z-fresh':'mut'}" style="font-weight:700">${rev?'Review':r.total!=null?money(r.total):''}</span></button>`}
+function scan(){const sc=U.scan,n=sc.photos.length;const wait=S.receipts.filter(r=>r.status==='review').reverse(),trips=S.receipts.filter(r=>r.status==='saved').sort((a,b)=>a.at<b.at?1:-1);
+  let h=`<div class="card"><div class="ct">Scan a receipt</div><p class="mut sm">Lay it flat in good light. Long receipt? Add up to ${MAXPH} photos, top to bottom. Online order screenshots work too.</p>`;
+  if(n)h+=`<div class="phs">${sc.photos.map((p,i)=>`<div class="ph"><img src="${p}" alt="Receipt photo ${i+1}">${sc.busy?'':`<button class="x" data-a="phDel" data-v="${i}" aria-label="Remove photo ${i+1}">✕</button>`}</div>`).join('')}</div>`;
+  if(sc.busy)h+=`<div class="banner" role="status"><span><b id="scanProg">${sc.found?`Reading… ${sc.found} item${sc.found===1?'':'s'} so far`:'Reading your receipt…'}</b><br><span class="mut sm">Long ones can take up to a minute. You can use the rest of the app meanwhile.</span></span><button class="btn" data-a="scanStop">Stop</button></div>`;
+  else{if(n)h+=`<button class="btn pri wide" data-a="scanGo" style="margin-bottom:8px">Read receipt (${n} photo${n===1?'':'s'})</button>`;
+    if(n<MAXPH)h+=`<div class="row2"><button class="btn ${n?'':'pri'}" data-a="phCam">📷 ${n?'Add a photo':'Take a photo'}</button><button class="btn" data-a="phPick">Choose photos</button></div>`}
+  if(sc.err)h+=`<p class="sm z-critical" role="alert" id="scanErr">${esc(sc.err)}</p>`;
+  h+=`<p class="mut sm" style="margin-bottom:0">Your photo and the names of things in your kitchen go to Anthropic’s Claude to read the receipt. This app’s server doesn’t keep them.</p></div>`;
+  if(wait.length)h+=`<div class="card"><div class="ct">Waiting for review</div>${wait.map(rcRow).join('')}</div>`;
+  if(trips.length)h+=`<div class="card"><div class="ct">Recent trips</div>${trips.slice(0,U.allTrips?150:8).map(rcRow).join('')}${trips.length>8&&!U.allTrips?`<button class="link" data-a="allTrips">Show all ${trips.length}</button>`:''}</div>`;
+  return h+`<button class="btn wide" data-a="addHand">＋ Add an item by hand</button>`}
+
 // ---- state ----
-const DEF=()=>({v:1,items:[],list:[],settings:{adults:2,children:0,pets:0,theme:'night',trackStaples:true,trackHousehold:true,trackPet:false},onboarded:false});
-let S=load(); const U={tab:'kitchen',view:'vault',sheet:null,rev:null,shop:false,rmonth:0,confirm:null};
+const DEF=()=>({v:1,items:[],list:[],receipts:[],aliases:{},settings:{adults:2,children:0,pets:0,theme:'night',trackStaples:true,trackHousehold:true,trackPet:false},onboarded:false});
+let S=load(); const U={tab:'kitchen',view:'vault',sheet:null,rev:null,shop:false,rmonth:0,confirm:null,scan:{photos:[],busy:false,found:0,err:''}};
 function load(){try{const r=localStorage.getItem(KEY);if(!r)return DEF();const d=JSON.parse(r);return fix(d)}catch(e){return DEF()}}
-function fix(d){const b=DEF();if(!d||typeof d!=='object')return b;const o={...b,...d,settings:{...b.settings,...(d.settings||{})}};o.items=(Array.isArray(d.items)?d.items:[]).filter(x=>x&&x.id&&x.name).map(normItem);o.list=(Array.isArray(d.list)?d.list:[]).filter(x=>x&&x.name).map(x=>({id:String(x.id||uid()),name:clean(x.name)||'Item',done:!!x.done}));return o}
+function fix(d){const b=DEF();if(!d||typeof d!=='object')return b;const o={...b,...d,settings:{...b.settings,...(d.settings||{})}};o.items=(Array.isArray(d.items)?d.items:[]).filter(x=>x&&x.id&&x.name).map(normItem);o.list=(Array.isArray(d.list)?d.list:[]).filter(x=>x&&x.name).map(x=>({id:String(x.id||uid()),name:clean(x.name)||'Item',done:!!x.done}));const rs=new Set();o.receipts=(Array.isArray(d.receipts)?d.receipts:[]).filter(r=>r&&typeof r==='object'&&r.id&&Array.isArray(r.lines)).map(normReceipt).filter(r=>!rs.has(r.id)&&rs.add(r.id));o.aliases=normAliases(d.aliases);return o}
 function normItem(x){const kind=KINDS[x.kind]?x.kind:'food';const cat=CATS.includes(x.cat)?x.cat:guessCat(x.name);const loc=LOCS.some(l=>l.k===x.loc)?x.loc:guessLoc(x.name,cat);
-  return {id:String(x.id),name:clean(x.name)||'Item',kind,cat,loc,qty:Number.isFinite(+x.qty)&&+x.qty>=0?+x.qty:1,unit:['count','lb','oz','kg','g'].includes(x.unit)?x.unit:'count',cost:x.cost!=null&&x.cost!==''&&Number.isFinite(+x.cost)&&+x.cost>=0?+x.cost:null,added:x.added&&!isNaN(new Date(x.added))?x.added:new Date().toISOString(),useBy:x.useBy&&!isNaN(new Date(x.useBy))?x.useBy:null,status:['open','finished','tossed'].includes(x.status)?x.status:'open',closed:x.closed||null,stock:['have','low','out'].includes(x.stock)?x.stock:'have',hist:Array.isArray(x.hist)?x.hist.slice(-40):[]}}
+  return {id:String(x.id),name:clean(x.name)||'Item',kind,cat,loc,qty:Number.isFinite(+x.qty)&&+x.qty>=0?+x.qty:1,unit:['count','lb','oz','kg','g'].includes(x.unit)?x.unit:'count',cost:x.cost!=null&&x.cost!==''&&Number.isFinite(+x.cost)&&+x.cost>=0?+x.cost:null,added:x.added&&!isNaN(new Date(x.added))?x.added:new Date().toISOString(),useBy:x.useBy&&!isNaN(new Date(x.useBy))?x.useBy:null,status:['open','finished','tossed'].includes(x.status)?x.status:'open',closed:x.closed||null,stock:['have','low','out'].includes(x.stock)?x.stock:'have',hist:Array.isArray(x.hist)?x.hist.slice(-40):[],...(typeof x.rid==='string'?{rid:x.rid.slice(0,60)}:{})}}
 let saveFail=false;
 function save(){try{localStorage.setItem(KEY,JSON.stringify(S));saveFail=false;return true}catch(e){saveFail=true;toast('Storage is full. That change was NOT saved.');return false}}
 
@@ -148,7 +283,7 @@ function render(){document.documentElement.dataset.theme=S.settings.theme==='nig
   document.getElementById('tabs').innerHTML=TABS.map(([k,e,n])=>`<button class="${U.tab===k?'on':''}" data-a="tab" data-v="${k}" aria-label="${n}"${U.tab===k?' aria-current="page"':''}><span>${e}</span>${n}</button>`).join('');
   const c=document.getElementById('content');c.innerHTML=!S.onboarded?welcome():U.tab==='kitchen'?kitchen():U.tab==='shop'?shop():U.tab==='scan'?scan():report();
   renderSheet()}
-function welcome(){return `<div class="card" style="margin-top:20px"><div style="font-size:42px">🍳</div><h2 style="margin:6px 0">Know what’s in your kitchen</h2><p class="mut">Track what you buy, see what needs eating soon, and waste less. Everything stays on this phone — no account.</p>
+function welcome(){return `<div class="card" style="margin-top:20px"><div style="font-size:42px">🍳</div><h2 style="margin:6px 0">Know what’s in your kitchen</h2><p class="mut">Track what you buy, see what needs eating soon, and waste less. Your kitchen stays on this phone, no account needed.</p>
   <label class="l">Who eats here?</label>${stepper('Adults','adults',S.settings.adults,1)}${stepper('Children','children',S.settings.children,0)}
   <div class="sw"><span>Pets in the house</span><input type="checkbox" data-a="setPets" ${S.settings.pets?'checked':''} aria-label="Pets in the house"></div>
   <button class="btn pri wide" data-a="startKitchen" style="margin-top:10px">Start my kitchen</button>
@@ -162,7 +297,7 @@ function kitchen(){const all=openFood(),p=past(),so=soon();let h='';
   if(p.length)h+=`<div class="banner crit"><span><b class="z-critical">${p.length} item${p.length>1?'s':''} past prime</b></span><button class="link" data-a="review">Review</button></div>`;
   if(so.length)h+=`<div class="banner warn"><span class="sm">Use soon: <b>${so.slice(0,2).map(i=>esc(i.name)).join(', ')}</b>${so.length>2?` and ${so.length-2} more`:''}</span></div>`;
   h+=`<div style="display:flex;justify-content:space-between;align-items:center;margin:12px 0 4px"><div class="seg" role="tablist" aria-label="View"><button class="${U.view==='vault'?'on':''}" data-a="view" data-v="vault">Vault</button><button class="${U.view==='list'?'on':''}" data-a="view" data-v="list">List</button></div><span class="mut sm">${all.length} item${all.length===1?'':'s'}</span></div>`;
-  if(!all.length&&!supplies('staple').length&&!supplies('household').length&&!supplies('pet').length)h+=`<div class="card" style="text-align:center;padding:30px 16px"><div style="font-size:40px">✨</div><b style="font-size:20px">Your shelves are clear</b><p class="mut sm">Add what you bought — by hand now, or by scanning a receipt soon.</p></div>`;
+  if(!all.length&&!supplies('staple').length&&!supplies('household').length&&!supplies('pet').length)h+=`<div class="card" style="text-align:center;padding:30px 16px"><div style="font-size:40px">✨</div><b style="font-size:20px">Your shelves are clear</b><p class="mut sm">Snap a receipt after your next trip, or add things by hand.</p><button class="btn pri" data-a="tab" data-v="scan">Scan a receipt</button></div>`;
   else if(U.view==='list')h+=listView(all);
   else{const fr=all.filter(i=>i.loc==='fridge'),crisp=fr.filter(i=>i.cat==='Produce'),main=fr.filter(i=>i.cat!=='Produce');
     h+=`<div class="card"><div class="ct">Fridge <span class="mut sm">${fr.length}</span></div><div class="shelf"></div>${zoneGrid(main,'Nothing on the shelves')}<div class="crisper"><div class="mut sm" style="padding:0 4px 2px">Crisper</div>${zoneGrid(crisp,'Empty')}</div></div>`;
@@ -181,7 +316,6 @@ function shop(){const auto=autoList(),man=S.list,got=U.got||(U.got={});const ope
   h+=man.map(x=>`<div class="li ${x.done?'done':''}"><button class="chk ${x.done?'on':''}" data-a="gotMan" data-id="${esc(x.id)}" aria-label="${x.done?'Uncheck':'Check off'} ${esc(x.name)}" aria-pressed="${x.done}">${x.done?'✓':''}</button><span class="n">${esc(x.name)}</span><button class="x" data-a="delList" data-id="${esc(x.id)}" aria-label="Remove ${esc(x.name)}">✕</button></div>`).join('');
   h+=`</div>`;if(auto.length||man.length)h+=`<button class="btn pri wide" data-a="doneShop">Done shopping</button>`;
   return h}
-function scan(){return `<div class="card" style="text-align:center;padding:26px 16px"><div style="font-size:44px">🧾</div><b style="font-size:20px">Receipt scanning is coming next</b><p class="mut sm">Snap a receipt and every item lands in your kitchen with a use-by estimate. Until then, add things by hand.</p><button class="btn pri wide" data-a="addHand">＋ Add an item by hand</button></div>`}
 function monthRange(off){const d=new Date();d.setDate(1);d.setHours(0,0,0,0);d.setMonth(d.getMonth()-off);const e=new Date(d);e.setMonth(e.getMonth()+1);return [d.getTime(),e.getTime(),d.toLocaleDateString(undefined,{month:'long',year:'numeric'})]}
 function report(){const [a,b,name]=monthRange(U.rmonth);const closed=S.items.filter(i=>i.kind==='food'&&i.closed&&(t=>t>=a&&t<b)(new Date(i.closed).getTime()));
   const fin=closed.filter(i=>i.status==='finished'),tos=closed.filter(i=>i.status==='tossed');const cost=a=>a.reduce((s,i)=>s+(i.cost||0),0);
@@ -192,14 +326,15 @@ function report(){const [a,b,name]=monthRange(U.rmonth);const closed=S.items.fil
   ${top.length?`<div class="mut sm" style="margin-top:8px">Tossed most</div>${top.map(t=>`<div class="li"><span class="e">${emoji(t.n,guessCat(t.n))}</span><span class="n">${esc(t.n)}</span><span class="mut sm">×${t.c}</span></div>`).join('')}${top[0].c>=2?`<p class="mut sm">Suggested: a smaller pack of ${esc(top[0].n)}, or buying it less often.</p>`:''}`:''}</div>`}
 
 // ---- sheets ----
-function sheet(kind,data={}){U.sheet={kind,...data};renderSheet();setTimeout(()=>{const f=document.querySelector('.sheet input.f,.sheet select.f');if(f&&kind!=='item')f.focus({preventScroll:true})},30)}
+function sheet(kind,data={}){U.sheet={kind,...data};renderSheet();setTimeout(()=>{const f=document.querySelector('.sheet input.f,.sheet select.f');if(f&&!['item','receipt','trip'].includes(kind))f.focus({preventScroll:true})},30)}
 function closeSheet(){U.sheet=null;U.confirm=null;renderSheet()}
 function sh(title,body){return `<div class="ov" data-a="ovClose"><div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="sh"><h2>${esc(title)}</h2><button class="x" data-a="close" aria-label="Close">✕</button></div>${body}</div></div>`}
 function renderSheet(){const L=document.getElementById('layer'),s=U.sheet;if(!s){L.innerHTML='';return}
   if(s.kind==='item'){const it=S.items.find(i=>i.id===s.id);if(!it){U.sheet=null;L.innerHTML='';return}L.innerHTML=sh(it.name,itemBody(it));return}
   if(s.kind==='add')L.innerHTML=sh(s.k==='leftovers'?'Add leftovers':'Add to kitchen',addBody(s));
   if(s.kind==='review')L.innerHTML=sh('Past prime',reviewBody());
-  if(s.kind==='settings')L.innerHTML=sh('Settings',settingsBody());}
+  if(s.kind==='settings')L.innerHTML=sh('Settings',settingsBody());
+  if(s.kind==='receipt'||s.kind==='trip'){const rc=S.receipts.find(r=>r.id===s.id);if(!rc||(s.kind==='receipt'&&rc.status!=='review')){U.sheet=null;L.innerHTML='';return}const top=L.querySelector('.sheet')?.scrollTop||0;L.innerHTML=sh(rc.store,s.kind==='trip'?tripBody(rc):receiptBody(rc));L.querySelector('.sheet').scrollTop=top}}
 function itemBody(it){const l=life(it),loc=LOCS.find(x=>x.k===it.loc).n;const ago=Math.max(0,Math.round((startOfDay(Date.now())-startOfDay(it.added))/DAY));
   let h=`<div class="mut">${KINDS[it.kind]} · ${esc(it.cat)} · ${loc}</div>`;
   if(it.kind==='food'){h+=`<p style="margin:10px 0"><b class="z-${l.zone}" style="font-size:20px">${esc(l.label)}</b><br><span class="mut sm">Added ${ago===0?'today':ago===1?'yesterday':ago+' days ago'}${it.unit==='count'&&it.qty>=2?` · ${it.qty} left`:it.unit!=='count'?` · ${it.qty} ${it.unit}`:''}${it.cost!=null?` · ${money(it.cost)}`:''}</span></p>
@@ -211,7 +346,7 @@ function itemBody(it){const l=life(it),loc=LOCS.find(x=>x.k===it.loc).n;const ag
   const sure=U.confirm==='rm:'+it.id;h+=`<button class="btn wide ${sure?'bad':''}" style="margin-top:16px" data-a="${it.kind==='food'?'rmItem':'stopTrack'}" data-id="${esc(it.id)}">${sure?'Tap again to remove. Not counted as tossed.':it.kind==='food'?'Added by mistake? Remove it':'Stop tracking'}</button>`;return h}
 function histLine(e){const d=new Date(e.at),ago=Math.round((startOfDay(Date.now())-startOfDay(d))/DAY),w=ago===0?'Today':ago===1?'Yesterday':`${ago} days ago`;
   const m={'added by hand':'Added by hand',finished:'Finished',tossed:'Tossed','used one':'Used one',restocked:'Restocked','use-by changed':'Use-by date changed',imported:'Imported from a backup'};
-  return `${w}: ${e.t==='moved'?'Moved to '+(LOCS.find(l=>l.k===e.to)||{n:e.to}).n:e.t==='stock'?'Marked '+({have:'Have',low:'Low',out:'Out'}[e.to]||e.to):m[e.t]||e.t}`}
+  return `${w}: ${e.t==='moved'?'Moved to '+(LOCS.find(l=>l.k===e.to)||{n:e.to}).n:e.t==='receipt'?`Bought at ${clean(e.to)||'the store'}`:e.t==='stock'?'Marked '+({have:'Have',low:'Low',out:'Out'}[e.to]||e.to):m[e.t]||e.t}`}
 function addBody(s){if(s.k==='leftovers')return `<label class="l" for="addName">What is it? (optional)</label><input class="f" id="addName" maxlength="80" placeholder="e.g. Leftover chili" autocomplete="off">
   <label class="l" for="addLoc">Where?</label><select class="f" id="addLoc"><option value="fridge">Fridge, 4 days</option><option value="freezer">Freezer, 3 months</option></select><button class="btn pri wide" style="margin-top:16px" data-a="saveLeft">Add leftovers</button>`;
   const k=s.k||'food';return `<div class="seg" style="margin:4px 0 6px" role="tablist" aria-label="Kind">${Object.entries(KINDS).filter(([x])=>x!=='pet'||S.settings.trackPet).map(([x,n])=>`<button class="${k===x?'on':''}" data-a="addKind" data-v="${x}">${x==='food'?'Food':x==='staple'?'Staple':x==='household'?'Household':'Pet'}</button>`).join('')}</div>
@@ -227,7 +362,7 @@ function settingsBody(){const st=S.settings;const sure=U.confirm==='reset';
   return `<label class="l">Who eats here</label>${stepper('Adults','adults',st.adults,1)}${stepper('Children','children',st.children,0)}
   <label class="l">What to track</label>${[['trackStaples','Staples (oil, spices, condiments)'],['trackHousehold','Household supplies'],['trackPet','Pet supplies']].map(([k,n])=>`<label class="sw"><span>${n}</span><input type="checkbox" data-a="tog" data-k="${k}" ${st[k]?'checked':''}></label>`).join('')}
   <label class="l">Color scheme</label><div class="themes">${[['night','Night Kitchen','Dark slate, fresh mint','#0b1220','#5eead4'],['cream','Cream & Sage','Warm cream, sage','#f6f1e7','#2f7d5b'],['graphite','Graphite','Neutral gray, blue','#16181d','#60a5fa']].map(([k,n,d,b,a])=>`<button class="th ${st.theme===k?'on':''}" data-a="theme" data-v="${k}" aria-pressed="${st.theme===k}"><span class="sw3" style="background:linear-gradient(135deg,${b} 60%,${a} 60%)"></span><span><b>${n}</b><br><span class="mut sm">${d}</span></span></button>`).join('')}</div>
-  <label class="l">Your data</label><p class="mut sm" style="margin-top:0">Everything stays on this phone. Back it up now and then.</p>
+  <label class="l">Your data</label><p class="mut sm" style="margin-top:0">Your kitchen is kept on this phone only. Back it up now and then. Receipt photos are sent to Claude to be read.</p>
   <div class="row2"><button class="btn" data-a="backup">Back up kitchen</button><button class="btn" data-a="restorePick">Restore</button></div>
   <button class="btn wide" style="margin-top:8px" data-a="csv">Export to a spreadsheet</button>
   <button class="btn wide ${sure?'bad':''}" style="margin-top:8px" data-a="reset">${sure?'Tap again to erase everything on this phone':'Start over'}</button>`}
@@ -249,12 +384,15 @@ function parseBackup(text){let j;try{j=JSON.parse(text)}catch(e){throw new Error
   for(const [id,p0] of Object.entries(prods)){const p=val(p0);if(!p.stock&&!p.tracking)continue;if(!p.stock)continue;const name=clean(p.name);if(!name)continue;const kind=/household|non-food/i.test(p.category||'')?'household':/pet/i.test(p.category||'')?'pet':'staple';
     out.items.push(normItem({id:'p'+id,name,kind,cat:kind==='household'?'Household':kind==='pet'?'Pet':(CATS.includes(p.category)?p.category:guessCat(name)),stock:{have:'have',ok:'have',low:'low',out:'out'}[String(p.stock).toLowerCase()]||'have',hist:[{t:'imported',at:new Date().toISOString()}]}))}
   for(const [id,x0] of Object.entries(val(c.list))){const x=val(x0);const name=clean(x.name);if(name)out.list.push({id:'l'+id,name,done:!!(x.done||x.checked)})}
+  const pl=s=>({Exact:'food',Status:'supply'}[s]||'skip');for(const [id,r0] of Object.entries(val(c.receipts))){const r=val(r0);if(r.status!=='committed')continue;out.receipts.push(normReceipt({id:'r'+id,store:r.retailer_name,at:r.purchased_at,scanned:r.created_at,subtotal:r.subtotal,tax:r.tax,total:r.total,odisc:r.order_discount,complete:r.complete,status:'saved',lines:(Array.isArray(r.lines)?r.lines:[]).filter(x=>x&&typeof x==='object'&&!x.removed).map(x=>({id:x.id,raw:x.raw_text,name:clean(x.name)||clean(x.cleaned_name),qty:x.qty,unit:x.unit,price:x.line_total,disc:x.discount_amount,cat:x.category,loc:x.location_kind||x.suggested_location,mode:pl(x.tracking_mode),days:x.shelf_life_days,conf:1}))}))}
+  const al={};for(const a0 of Object.values(val(c.aliases))){const a=val(a0),p=val(prods[a.productId]);if(a.retailerKey&&a.rawKey&&p.name)al[`${rkey(a.retailerKey)}|${rkey(a.rawKey)}`]={name:p.name,mode:pl(p.mode),cat:p.category,loc:p.location,days:p.shelfDays}}out.aliases=normAliases(al);
   const hh=val(val(c.settings).household);if(hh.adults)out.settings.adults=Math.max(1,Math.min(20,+hh.adults||2));if(hh.children!=null)out.settings.children=Math.max(0,Math.min(20,+hh.children||0));if(hh.pets)out.settings.pets=1,out.settings.trackPet=true;
   out.onboarded=true;return out}
 function mergeIn(d){const have=new Set(S.items.map(i=>i.id));let n=0;for(const it of d.items)if(!have.has(it.id)){S.items.push(it);n++}const hl=new Set(S.list.map(x=>x.name.toLowerCase()));for(const x of d.list)if(!hl.has(x.name.toLowerCase())){S.list.push(x);n++}
+  const hr=new Set(S.receipts.map(r=>r.id));for(const r of d.receipts)if(!hr.has(r.id)){S.receipts.push(r);n++}S.aliases=normAliases({...d.aliases,...S.aliases});
   if(!S.onboarded){S.settings={...S.settings,...d.settings};S.onboarded=true}return n}
-function restorePick(){const i=document.createElement('input');i.type='file';i.accept='.json,application/json';i.onchange=async()=>{const f=i.files[0];if(!f)return;try{const d=parseBackup(await f.text());const items=d.items.length,lists=d.list.length;
-  if(!confirm(`Restore ${items} item${items===1?'':'s'}${lists?` and ${lists} list item${lists===1?'':'s'}`:''}? Adds anything that’s missing. Items already in the kitchen stay as they are.`))return;const n=mergeIn(d);if(save()){closeSheet();toast(n?`Restored ${n} thing${n===1?'':'s'}`:'Nothing was missing. Your kitchen already has everything in this backup.');render()}}catch(e){toast(e.message)}};i.click()}
+function restorePick(){const i=document.createElement('input');i.type='file';i.accept='.json,application/json';i.onchange=async()=>{const f=i.files[0];if(!f)return;try{const d=parseBackup(await f.text());const items=d.items.length,lists=d.list.length,trips=d.receipts.length;
+  if(!confirm(`Restore ${items} item${items===1?'':'s'}${lists?` and ${lists} list item${lists===1?'':'s'}`:''}${trips?`, plus ${trips} receipt${trips===1?'':'s'}`:''}? Adds anything that’s missing. Items already in the kitchen stay as they are.`))return;const n=mergeIn(d);if(save()){closeSheet();toast(n?`Restored ${n} thing${n===1?'':'s'}`:'Nothing was missing. Your kitchen already has everything in this backup.');render()}}catch(e){toast(e.message)}};i.click()}
 
 // ---- events ----
 document.addEventListener('click',e=>{const t=e.target.closest('[data-a]');if(!t)return;const a=t.dataset.a,id=t.dataset.id,it=id?S.items.find(i=>i.id===id):null;
@@ -288,15 +426,34 @@ document.addEventListener('click',e=>{const t=e.target.closest('[data-a]');if(!t
   case 'gotMan':{const x=S.list.find(x=>x.id===id);if(x){x.done=!x.done;save();render()}break}
   case 'delList':{S.list=S.list.filter(x=>x.id!==id);save();render();break}
   case 'doneShop':doneShopping();render();break;
+  case 'phCam':pickPhotos(true);break;
+  case 'phPick':pickPhotos(false);break;
+  case 'phDel':if(!U.scan.busy){U.scan.photos.splice(+t.dataset.v,1);U.scan.err='';render()}break;
+  case 'scanGo':startScan();break;
+  case 'scanStop':U.scan.ac?.abort();break;
+  case 'allTrips':U.allTrips=true;render();break;
+  case 'rcReview':sheet('receipt',{id:t.dataset.v});break;
+  case 'trip':U.confirm=null;sheet('trip',{id:t.dataset.v});break;
+  case 'tripDrop':{const r=S.receipts.find(r=>r.id===U.sheet?.id);if(!r)break;if(U.confirm!=='trip'){U.confirm='trip';renderSheet()}else dropReceipt(r);break}
+  case 'rcOpen':U.sheet.line=U.sheet.line===t.dataset.l?null:t.dataset.l;renderSheet();break;
+  case 'rcSave':saveReceipt(S.receipts.find(r=>r.id===U.sheet?.id));break;
+  case 'rcDiscard':{const r=S.receipts.find(r=>r.id===U.sheet?.id);if(r)dropReceipt(r,'Discarded. Nothing was added.');break}
+  case 'rcMode':case 'rcDrop':case 'rcAlt':case 'rcAdd':{const r=S.receipts.find(r=>r.id===U.sheet?.id&&r.status==='review');if(!r)break;
+    if(a==='rcAdd'){const last=r.lines[r.lines.length-1];if(last&&last.added&&!last.name&&!last.removed)U.sheet.line=last.id;else if(r.lines.length<300){const l=normLine({id:'m'+uid(),name:'',qty:1,price:0,cat:'Pantry',loc:'fridge',mode:'food',days:7,conf:1,added:true,picked:true},0);r.lines.push(l);U.sheet.line=l.id}save();renderSheet();const f=document.getElementById('rcName');if(f){f.scrollIntoView({block:'center'});f.focus({preventScroll:true})}break}
+    const l=r.lines.find(l=>l.id===t.dataset.l);if(!l)break;
+    if(a==='rcDrop')l.removed=!l.removed;else if(a==='rcAlt'){l.name=clean(t.dataset.v)||l.name;l.picked=true}
+    else{l.mode=t.dataset.v;l.picked=true;l.forced=false;if(l.mode==='food'){if(l.cat==='Household')l.cat='Pantry';l.days=l.days??guessDays(l.name,l.cat,l.loc)}}
+    save();renderSheet();break}
   case 'rmonth':U.rmonth=Math.max(0,U.rmonth+(+t.dataset.d));render();break;
   case 'tog':S.settings[t.dataset.k]=t.checked;save();render();break;
   case 'theme':S.settings.theme=t.dataset.v;save();render();break;
   case 'backup':backup();break;
   case 'csv':csv();break;
-  case 'reset':if(U.confirm!=='reset'){U.confirm='reset';renderSheet()}else{S=DEF();save();U.confirm=null;U.sheet=null;U.tab='kitchen';render();toast('Started over')}break;
+  case 'reset':if(U.confirm!=='reset'){U.confirm='reset';renderSheet()}else{U.scan.gen=(U.scan.gen||0)+1;U.scan.ac?.abort();U.scan={photos:[],busy:false,found:0,err:'',gen:U.scan.gen};S=DEF();save();U.confirm=null;U.sheet=null;U.tab='kitchen';render();toast('Started over')}break;
   case 'toastAct':if(U.toastAct){const f=U.toastAct.run;U.toastAct=null;document.getElementById('toastbox').innerHTML='';f()}break;
   }});
-document.addEventListener('change',e=>{const t=e.target;if(t.dataset.a==='move'){const it=S.items.find(i=>i.id===t.dataset.id);if(it){moveItem(it,t.value);renderSheet();render()}}
+document.addEventListener('change',e=>{const t=e.target;if(t.dataset.e){editLine(t);return}
+  if(t.dataset.a==='move'){const it=S.items.find(i=>i.id===t.dataset.id);if(it){moveItem(it,t.value);renderSheet();render()}}
   if(t.dataset.a==='useby'){const it=S.items.find(i=>i.id===t.dataset.id);if(it){if(!t.value){it.useBy=null}else{const d=new Date(t.value+'T12:00:00');if(isNaN(d)||d.getFullYear()<2000||d.getFullYear()>2100){toast('Pick a real date');renderSheet();return}it.useBy=d.toISOString()}hist(it,'use-by changed');save();renderSheet();render()}}});
 document.addEventListener('submit',e=>{e.preventDefault();if(e.target.dataset.f==='addList'){const i=document.getElementById('list-in');if(addToList(i.value)){i.value='';render();document.getElementById('list-in').focus({preventScroll:true})}}});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&U.sheet){closeSheet()}if(e.key==='Enter'&&U.sheet&&U.sheet.kind==='add'&&e.target.matches('input.f')){e.preventDefault();U.sheet.k==='leftovers'?document.querySelector('[data-a=saveLeft]').click():saveAdd()}});

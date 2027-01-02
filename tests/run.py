@@ -1,5 +1,5 @@
 """What's Cookin' test suite — headless phone-size Chrome, network blocked except localhost.
-Serve web/ first:  (cd web && python3 -m http.server 8780 &)   then:  python3 tests/run.py [base] [filter]"""
+Serve first (real scan function, fake Claude):  node tests/serve.mjs &   then:  python3 tests/run.py [base] [filter]"""
 import sys, json, time, os, tempfile, traceback, datetime
 from playwright.sync_api import sync_playwright
 
@@ -380,7 +380,7 @@ def c_layout(a):
 def c_crawl(a):
     bad = []; a.start()
     a.add('Milk', 'fridge', 5, 2, '3'); a.add('Olive oil', kind='staple'); a.shift('Milk', -1)
-    known = {'tab','settings','close','view','lsort','open','step','setPets','startKitchen','restorePick','addHand','leftovers','addKind','saveAdd','saveLeft','useSome','finish','toss','rmItem','stopTrack','stock','review','revKeep','revFin','revToss','gotAuto','gotMan','delList','doneShop','rmonth','tog','theme','backup','csv','reset','toastAct','ovClose','move','useby','nameType'}
+    known = {'phCam','phPick','tab','settings','close','view','lsort','open','step','setPets','startKitchen','restorePick','addHand','leftovers','addKind','saveAdd','saveLeft','useSome','finish','toss','rmItem','stopTrack','stock','review','revKeep','revFin','revToss','gotAuto','gotMan','delList','doneShop','rmonth','tog','theme','backup','csv','reset','toastAct','ovClose','move','useby','nameType'}
     seen = set()
     for tab in ['kitchen', 'shop', 'scan', 'report']:
         a.act('tab', tab)
@@ -459,6 +459,169 @@ def c_a11y(a):
             if not (a.p.locator(sel).nth(i).get_attribute('aria-label') or a.p.locator(sel).nth(i).inner_text().strip()): bad.append(f'{sel} #{i} has no name')
     lab = a.p.locator('.it').first.get_attribute('aria-label') or ''
     if 'Milk' not in lab or 'days left' not in lab: bad.append('Item tile label: ' + lab)
+    return bad
+
+# ---------------- receipt scanning (stage 2) ----------------
+HERE = os.path.dirname(os.path.abspath(__file__)); PHOTO = os.path.join(HERE, '..', 'web', 'icon-512.png')
+def fake(a, mode='ok', **k): return a.p.request.post(BASE.rsplit('/', 1)[0] + '/__test', data=json.dumps({'mode': mode, **k})).json()
+def sent(a): return a.p.request.get(BASE.rsplit('/', 1)[0] + '/__test').json()
+def photo(a, files=None, btn='phPick'):
+    with a.p.expect_file_chooser() as fc: a.p.locator(f'[data-a={btn}]').click()
+    fc.value.set_files(files or PHOTO); a.p.wait_for_timeout(350)
+def read(a, wait=True):
+    a.act('tab', 'scan'); photo(a); a.act('scanGo')
+    if wait: a.p.wait_for_selector('.sheet, #scanErr', timeout=8000); a.p.wait_for_timeout(120)
+def line(a, name): return next(l for l in a.S()['receipts'][-1]['lines'] if l['name'] == name)
+def rc_open(a, name): a.p.locator(f'[data-a=rcOpen][data-l="{line(a, name)["id"]}"]').click(); a.p.wait_for_timeout(60)
+def rc_set(a, sel, v): a.p.fill(sel, v); a.p.locator(sel).blur(); a.p.wait_for_timeout(40)
+
+@check('scan: photo → read → review → save puts food, staples and skips in the right places')
+def c_scan(a):
+    bad = []; fake(a); a.start(); read(a); t = a.text('.sheet')
+    for w in ['Stop & Shop', 'Check these', 'Glenda Farms Milk', 'Not tracked', 'Disney Adventures Magazine', 'Return', 'Counter, 5 days']:
+        if w not in t: bad.append(f'Review is missing {w!r}')
+    if a.p.locator('#rcWarn').is_visible(): bad.append('Warned although the totals match: ' + a.text('#rcWarn'))
+    if a.S()['items']: bad.append('Items added before Save')
+    a.act('rcSave'); S = a.S(); n = {i['name']: i for i in S['items']}
+    if set(n) != {'Perdue Chicken Cutlets', 'Bananas', 'Greek Yogurt', 'Great Value Brown Gravy Mix', 'Glenda Farms Milk', 'Bounty Paper Towels'}: return bad + [f'Wrong items saved: {list(n)}']
+    c = n['Perdue Chicken Cutlets']
+    if c['cost'] != 7.49 or c['loc'] != 'fridge' or c['kind'] != 'food': bad.append(f'Chicken saved wrong: {c}')
+    if n['Bananas']['qty'] != 2.37 or n['Bananas']['unit'] != 'lb' or n['Bananas']['loc'] != 'counter': bad.append(f"Bananas wrong: {n['Bananas']}")
+    if n['Greek Yogurt']['qty'] != 2: bad.append('Yogurt quantity')
+    if n['Great Value Brown Gravy Mix']['kind'] != 'staple' or n['Bounty Paper Towels']['kind'] != 'household': bad.append('Staple / household kinds wrong')
+    if 'Greek Yogurt ×2' not in a.text('#content'): bad.append('Kitchen not shown after Save')
+    a.open('Greek Yogurt')
+    if 'Bought at Stop & Shop' not in a.text('.sheet'): bad.append('History does not say where it was bought')
+    a.act('close'); a.reload(); a.act('tab', 'scan')
+    if 'Recent trips' not in a.text('#content') or '$31.68' not in a.text('#content'): bad.append('Trip not listed')
+    return bad
+
+@check('scan: several photos shrink, go as JPEG in order, max 4; photos are never saved on the phone')
+def c_photos(a):
+    bad = []; fake(a); a.start(); a.act('tab', 'scan'); photo(a, [PHOTO] * 3); a.act('phDel', '0'); photo(a, [PHOTO] * 4)
+    if a.p.locator('.ph').count() != 4 or 'Up to 4' not in a.text('#scanErr'): bad.append('4-photo limit')
+    a.act('scanGo'); a.p.wait_for_selector('.sheet'); q = sent(a)['sent'][-1]
+    if q['images'] != 4 or '4 images' not in q['prompt']: bad.append(f"Sent {q['images']} photos")
+    big = a.p.evaluate("async()=>{const c=document.createElement('canvas');c.width=4000;c.height=6000;const g=c.getContext('2d');for(let i=0;i<9000;i++){g.fillStyle=`hsl(${i*37%360},80%,50%)`;g.fillRect(i*53%4000,i*97%6000,60,40)}const b=await new Promise(r=>c.toBlob(r,'image/png'));const d=await shrink(b);const i=new Image();i.src=d;await i.decode();return [d.length,i.width,i.height]}")
+    if big[0] > 1.38e6 or max(big[1:]) > 2576 or min(big[1:]) < 1000: bad.append(f'Big photo became {big}')
+    if 'data:image' in a.p.evaluate('JSON.stringify({...localStorage})'): bad.append('Photo kept in storage')
+    return bad
+
+@check('review: fix a name, price, amount, place, days; pick a suggestion; remove; add a missed item; edits survive a reload')
+def c_review(a):
+    bad = []; fake(a); a.start(); read(a)
+    a.act('rcAlt', 'Gouda Cheese')
+    if line(a, 'Gouda Cheese')['conf'] and 'Check these' in a.text('.sheet'): bad.append('Still asks after picking')
+    rc_open(a, 'Bananas'); rc_set(a, '#rcName', 'Green Bananas'); rc_set(a, '#rcPrice', '2.14'); rc_set(a, '#rcDays', '9')
+    if 'add up to' not in a.text('#rcWarn') or not a.p.locator('#rcWarn').is_visible(): bad.append('Price change did not warn that totals are off')
+    for sel, v in [('#rcPrice', '-4'), ('#rcPrice', ''), ('#rcQty', '0'), ('#rcDays', '9999'), ('#rcName', '   ')]: rc_set(a, sel, v)
+    b = line(a, 'Green Bananas')
+    if (b['price'], b['days'], b['qty']) != (2.14, 9, 2.37): bad.append(f'Bad input accepted: {b}')
+    a.p.select_option('#rcLoc', 'freezer'); a.p.wait_for_timeout(50)
+    if line(a, 'Green Bananas')['days'] != 90: bad.append('Freezer did not reset the days')
+    rc_open(a, 'Greek Yogurt'); a.act('rcDrop'); a.act('rcAdd'); a.act('rcSave')
+    if not a.p.locator('.sheet').count(): bad.append('Saved with an unnamed item')
+    rc_set(a, '#rcName', 'Limes'); a.reload()
+    if a.p.locator('.sheet').count(): bad.append('Review reopened by itself')
+    a.act('tab', 'scan'); a.act('rcReview'); a.act('rcSave'); n = {i['name'] for i in a.S()['items']}
+    if 'Greek Yogurt' in n or not {'Green Bananas', 'Limes', 'Gouda Cheese'} <= n: bad.append(f'Saved: {n}')
+    return bad
+
+@check('scan: learns — next receipt uses your name, place and days; staple restocks instead of doubling')
+def c_learn(a):
+    bad = []; fake(a); a.start(); read(a); rc_open(a, 'Glenda Farms Milk'); rc_set(a, '#rcName', 'Oat Milk'); rc_set(a, '#rcDays', '11'); a.act('rcSave')
+    a.p.evaluate("()=>{S.items.find(i=>i.kind==='staple').stock='out';save()}")
+    ans = {'retailer_name': 'STOP & SHOP', 'total': 5, 'line_items': [{'r': 'GLNDA', 'n': 'Glenda?', 'p': 3, 'm': 'Exact', 'c': 'Pantry', 'l': 'Pantry', 'k': .3}, {'r': 'GV BRN GRAVY', 'n': 'Gravy', 'p': 2, 'm': 'Exact', 'k': .5}]}
+    fake(a, 'custom', text=json.dumps(ans)); read(a); l = line(a, 'Oat Milk')
+    if l['days'] != 11 or l['loc'] != 'fridge' or l['match'] != 'alias': bad.append(f'Did not reuse what was learned: {l}')
+    if 'Check these' in a.text('.sheet'): bad.append('Asks again about a name already confirmed')
+    if 'Oat Milk [Fridge]' not in sent(a)['sent'][-1]['prompt']: bad.append('Known names not sent')
+    a.act('rcSave'); st = [i for i in a.S()['items'] if i['kind'] == 'staple']
+    if len(st) != 1 or st[0]['stock'] != 'have': bad.append(f'Staple not restocked: {st}')
+    return bad
+
+@check('scan: same receipt twice is flagged; removing a trip takes its items out, not counted as tossed, with Undo')
+def c_dup(a):
+    bad = []; fake(a); a.start(); read(a)
+    if 'already scanned' in a.text('#rcWarn'): bad.append('First scan flagged')
+    a.act('rcSave'); read(a)
+    if 'already scanned' not in a.text('#rcWarn'): bad.append('Duplicate not flagged')
+    a.act('rcDiscard')
+    if len(a.S()['receipts']) != 1: bad.append('Discard')
+    a.act('trip'); a.act('tripDrop')
+    if len(a.S()['receipts']) != 1: bad.append('Removed on the first tap')
+    a.act('tripDrop'); S = a.S()
+    if S['receipts'] or [i for i in S['items'] if i['kind'] == 'food']: bad.append('Trip items left behind')
+    a.act('toastAct'); S = a.S()
+    if len(S['receipts']) != 1 or len([i for i in S['items'] if i['kind'] == 'food']) != 4: bad.append('Undo')
+    return bad
+
+@check('scan: failures say what happened, keep the photos, and a retry works')
+def c_fail(a):
+    bad = []; a.start(); a.act('tab', 'scan'); photo(a)
+    for mode, want in [('down', 'reach Claude'), ('busy', 'busy'), ('badkey', 'isn’t working'), ('nokey', 'switched on'), ('nostore', 'down for a moment'), ('garbled', 'garbled'), ('silent', 'this time'), ('refuse', 'Retake')]:
+        fake(a, mode); a.act('scanGo'); a.p.wait_for_function("!U.scan.busy&&U.scan.err", timeout=5000); t = a.text('#scanErr')
+        if want not in t or 'SECRET' in t: bad.append(f'{mode}: {t!r}')
+        if a.p.locator('.ph').count() != 1: bad.append(f'{mode}: photo lost')
+    a.ctx.set_offline(True); a.act('scanGo'); a.p.wait_for_timeout(200)
+    if 'No connection' not in a.text('#scanErr'): bad.append('offline: ' + a.text('#scanErr'))
+    a.ctx.set_offline(False); fake(a, limits={'phone': 1}); a.act('scanGo'); a.p.wait_for_selector('.sheet'); a.act('rcDiscard'); read(a)
+    if 'used today’s 1 receipt' not in a.text('#scanErr'): bad.append('limit: ' + a.text('#scanErr'))
+    fake(a, limits={'key': 'sk-ant-NEW'}); a.act('scanGo'); a.p.wait_for_timeout(800)
+    if not a.p.locator('.sheet').count(): bad.append('New key on the server: phone did not get a new pass by itself')
+    return bad
+
+@check('scan: a cut-off answer keeps every line read and says part is missing')
+def c_cut(a):
+    bad = []; a.start()
+    for m, n in [('cut', 5), ('dies', 4)]:
+        fake(a, m); read(a)
+        if not a.p.locator('.sheet').count(): bad.append(f'{m}: nothing kept: ' + a.text('#scanErr')); continue
+        if len(a.S()['receipts'][-1]['lines']) != n: bad.append(f"{m}: kept {len(a.S()['receipts'][-1]['lines'])}, want {n}")
+        if 'missing' not in a.text('#rcWarn'): bad.append(f'{m}: no warning')
+        a.act('rcDiscard')
+    return bad
+
+@check('scan: Stop stops it (and Claude); other tabs work while it reads, and it waits for review')
+def c_stop(a):
+    bad = []; fake(a, 'slow'); a.start(); read(a, False); a.p.wait_for_function("/so far/.test(document.getElementById('scanProg').textContent)")
+    a.act('scanStop'); a.p.wait_for_timeout(500)
+    if 'Stopped' not in a.text('#scanErr') or a.S()['receipts']: bad.append('Stop: ' + a.text('#scanErr'))
+    if sent(a)['aborted'] != 1: bad.append('Claude kept running after Stop')
+    a.act('scanGo'); a.act('tab', 'kitchen'); a.add('Milk', 'fridge'); a.p.wait_for_function("S.receipts.length===1", timeout=15000); a.p.wait_for_timeout(100)
+    if a.p.locator('.sheet').count(): bad.append('Review popped up over another screen')
+    a.act('tab', 'scan')
+    if 'Waiting for review' not in a.text('#content'): bad.append('Not waiting for review')
+    return bad
+
+@check('scan: untracked staples, household and pets are skipped; pet food tracked when pets are on')
+def c_track(a):
+    bad = []; a.start(); a.p.evaluate("()=>{S.settings.trackStaples=false;S.settings.trackHousehold=false;save()}")
+    ans = json.dumps({'retailer_name': 'Petco', 'line_items': [{'r': 'OIL', 'n': 'Olive Oil', 'p': 4, 'm': 'Status', 'c': 'Pantry', 'k': .9}, {'r': 'TP', 'n': 'Toilet Paper', 'p': 9, 'm': 'Status', 'c': 'Household', 'k': .9}, {'r': 'LITTER', 'n': 'Cat Litter', 'p': 9, 'm': 'Status', 'c': 'Pet', 'k': .9}]})
+    fake(a, 'custom', text=ans); read(a); a.act('rcSave')
+    if a.S()['items']: bad.append('Untracked things were added')
+    a.p.evaluate("()=>{S.settings.trackStaples=S.settings.trackHousehold=S.settings.trackPet=true;save()}"); read(a); a.act('rcSave')
+    k = sorted(i['kind'] for i in a.S()['items'])
+    if k != ['household', 'pet', 'staple']: bad.append(f'After turning tracking on: {k}')
+    return bad
+
+@check('backup: receipts and learned names round-trip; old-app backup brings its trips and names')
+def c_rc_backup(a):
+    bad = []; fake(a); a.start(); read(a); a.act('rcSave')
+    r = a.p.evaluate("()=>{const t=JSON.stringify({app:'whats-cookin',kind:'kitchen-backup',version:2,data:S});const d=parseBackup(t);S=DEF();mergeIn(d);save();render();return [S.receipts.length,Object.keys(S.aliases).length,mergeIn(d)]}")
+    if r != [1, 7, 0]: bad.append(f'Round trip: {r}')
+    old = {'app': 'whats-cookin', 'kind': 'kitchen-backup', 'version': 1, 'collections': {'products': {'p-x': {'name': 'Perdue Cutlets', 'mode': 'Exact', 'category': 'Meat & Seafood', 'location': 'freezer', 'shelfDays': 60}}, 'aliases': {'a': {'retailerKey': 'STOP SHOP', 'rawKey': 'PER CKN CUT3', 'productId': 'p-x'}, 'b': None}, 'receipts': {'r1': {'status': 'committed', 'retailer_name': 'Walmart', 'purchased_at': '2026-11-10T12:00:00Z', 'total': 20, 'lines': [{'id': 'l1', 'name': 'Ham', 'line_total': 5, 'tracking_mode': 'Exact'}, None]}, 'r2': {'status': 'discarded'}, 'r3': 7}}}
+    a.p.evaluate("(o)=>{S=DEF();mergeIn(parseBackup(JSON.stringify(o)));save();render()}", old); a.act('tab', 'scan')
+    if 'Walmart' not in a.text('#content'): bad.append('Old trip missing')
+    read(a); l = a.S()['receipts'][-1]['lines'][0]
+    if (l['name'], l['loc'], l['days']) != ('Perdue Cutlets', 'freezer', 60): bad.append(f'Old learned name not used: {l}')
+    return bad
+
+@check('scan: absurd numbers on a receipt (or in a backup) never show as Infinity or NaN')
+def c_absurd(a):
+    bad = []; a.start(); fake(a, 'custom', text='{"retailer_name":"A","total":1e308,"subtotal":1e999,"line_items":[{"r":"x","n":"Ham","p":1e308,"q":1e308,"s":1e308,"k":9},{"r":"y","n":"Jam","p":2,"d":1e200}]}'); read(a)
+    t = a.text('.sheet'); a.act('rcSave'); t += a.text(); a.act('tab', 'scan'); t += a.text()
+    if 'Infinity' in t or 'NaN' in t: bad.append('Shown: ' + t[:300])
     return bad
 
 # ---------------- runner ----------------
